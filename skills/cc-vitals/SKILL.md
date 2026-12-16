@@ -216,6 +216,10 @@ inherited.
    container workflow snippet from "Container workflow" below.
 4. Tell the user any currently-running tmux sessions will not pick up
    the new mode — they need to `cct` a fresh session to see the bar.
+5. Mention reattaching: closing the terminal only detaches tmux. `cct -a`
+   reattaches to the detached session started in the current folder,
+   `cct --ls` lists sessions, and plain `cct` offers to reattach when it
+   finds detached sessions here (`cct --new` skips that prompt).
 
 ## Container workflow
 

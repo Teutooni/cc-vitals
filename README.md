@@ -81,7 +81,19 @@ cct                        # fresh CC in a fresh tmux session
 cct -r <session-id>        # resume a CC session
 cct --resume               # interactive picker
 cct --model opus           # any flag claude accepts
+
+cct -a                     # reattach to the detached session started here
+cct -a <slot>              # reattach to a specific session
+cct --ls                   # list cc-vitals sessions (attached/detached)
+cct --new                  # skip the "reattach?" prompt, always start fresh
 ```
+
+Closing the terminal window only **detaches** tmux — CC keeps running in
+the background. So when you run plain `cct` in a folder that already has
+detached sessions, it lists them and asks: Enter reattaches the most
+recent one, a number picks one, `n` starts a new session, `q` quits. The
+prompt only appears when stdin is a terminal and `CC_VITALS_SLOT` isn't
+set explicitly.
 
 `cct` runs tmux on its own dedicated socket (`-L cc-vitals`) loading the
 plugin's static config (`tmux/cc-vitals.tmux.conf`). That keeps the
@@ -238,6 +250,7 @@ OS.
 | `CC_VITALS_DUMP=1`      | (native mode) write raw CC stdin to `~/.claude/plugin-data/cc-vitals/last-stdin.json` |
 | `CC_VITALS_DUMP_DIR`    | (tmux mode) override where ingest publishes manifests; defaults to `~/.claude/plugin-data/cc-vitals/published/`. Set this to a bind-mounted path to bridge a container/host boundary. |
 | `CC_VITALS_SLOT`        | (tmux mode) per-CC routing key. Set automatically by the `cct` wrapper to `<cwd-basename>-<8-hex>`; tmux uses `#{session_name}` to read the matching manifest. Set explicitly when running outside `cct`. |
+| `CC_VITALS_TMUX_SOCKET` | (tmux mode) tmux socket name `cct` uses; default `cc-vitals`. |
 
 The native-mode dump may include session-identifying data (transcript
 path, session id) — delete when done. To inspect a tmux-mode published

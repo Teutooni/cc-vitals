@@ -22,6 +22,16 @@
 #   cct -r <session-id>        # resume a specific CC session
 #   cct --resume               # interactive picker
 #   cct --model opus           # any flag claude accepts
+#   cct -a | --attach [slot]   # reattach: no slot → the detached
+#                              # session started in this folder (asks
+#                              # which if there are several)
+#   cct --ls                   # list cc-vitals sessions
+#   cct --new                  # launch without the "reattach?" prompt
+#
+# Closing the terminal window only *detaches* tmux; the CC session keeps
+# running. A plain `cct` in a folder with detached sessions therefore
+# asks whether to reattach before starting another one.
+#
 #   cct --exec '<cmd>'         # run an arbitrary command inside the
 #                              # tmux session instead of `claude`. Useful
 #                              # for the container case, e.g.
@@ -63,11 +73,94 @@ if [ ! -f "$TMUX_CONF" ]; then
   exit 1
 fi
 
-# Pull --exec out of the args; everything else goes to claude.
+# tmux server socket. Overridable so tests can use a throwaway server.
+SOCK="${CC_VITALS_TMUX_SOCKET:-cc-vitals}"
+tmx() { tmux -L "$SOCK" "$@"; }
+
+# Detached sessions started from $1 (a directory), most recently active
+# first, one session name per line. Empty when the server isn't running.
+detached_in() {
+  tmx list-sessions -F '#{session_attached}	#{session_activity}	#{session_path}	#{session_name}' 2>/dev/null \
+    | awk -F '\t' -v dir="$1" '$1 == 0 && $3 == dir { print $2 "\t" $4 }' \
+    | sort -rn | cut -f2-
+}
+
+list_sessions() {
+  if ! tmx list-sessions >/dev/null 2>&1; then
+    echo "cct: no cc-vitals tmux sessions running." >&2
+    return 0
+  fi
+  tmx list-sessions -F '#{session_activity}	#{?session_attached,attached,detached}	#{session_name}	#{session_path}' \
+    | sort -rn \
+    | while IFS=$'\t' read -r act state name path; do
+        printf '%-9s %-16s %s  %s\n' "$state" "$(date -d "@$act" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$act")" "$name" "$path"
+      done
+}
+
+attach_to() {
+  echo "cct: attaching to $1" >&2
+  exec tmux -L "$SOCK" attach-session -t "=$1"
+}
+
+# Prompt the user to pick one of the given session names. Prints the
+# chosen name on stdout and returns 0; returns 1 for "new session" and
+# 2 for quit (it runs in $(...), so it can't exit the script itself).
+# $1 is the prompt's default action label.
+pick_session() {
+  local default_label="$1"; shift
+  local names=("$@") i reply
+  echo "cct: detached session(s) started in $PWD:" >&2
+  for i in "${!names[@]}"; do
+    echo "  $((i + 1))) ${names[$i]}" >&2
+  done
+  while :; do
+    printf 'cct: [Enter] %s, [1-%d] pick, [n] new session, [q] quit: ' \
+      "$default_label" "${#names[@]}" >&2
+    IFS= read -r reply || return 2
+    case "$reply" in
+      "")    printf '%s\n' "${names[0]}"; return 0 ;;
+      n|N)   return 1 ;;
+      q|Q)   return 2 ;;
+      *[!0-9]*) ;;
+      *)
+        if [ "$reply" -ge 1 ] && [ "$reply" -le "${#names[@]}" ]; then
+          printf '%s\n' "${names[$((reply - 1))]}"; return 0
+        fi ;;
+    esac
+    echo "cct: invalid choice: $reply" >&2
+  done
+}
+
+# Pull cct's own flags out of the args; everything else goes to claude.
 exec_cmd=""
+mode="launch"      # launch | attach | ls
+attach_slot=""
+force_new=0
 claude_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
+    -a|--attach)
+      mode="attach"
+      shift
+      # Optional slot argument (anything not starting with '-').
+      if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
+        attach_slot="$1"
+        shift
+      fi
+      ;;
+    --attach=*)
+      mode="attach"
+      attach_slot="${1#--attach=}"
+      shift
+      ;;
+    --ls)
+      mode="ls"
+      shift
+      ;;
+    --new)
+      force_new=1
+      shift
+      ;;
     --exec)
       shift
       [ $# -gt 0 ] || { echo "cct: --exec requires a command string" >&2; exit 2; }
@@ -84,6 +177,57 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+case "$mode" in
+  ls)
+    list_sessions
+    exit 0
+    ;;
+  attach)
+    if [ -n "$attach_slot" ]; then
+      tmx has-session -t "=$attach_slot" 2>/dev/null || {
+        echo "cct: no session named '$attach_slot'. Run 'cct --ls' to see sessions." >&2
+        exit 1
+      }
+      attach_to "$attach_slot"
+    fi
+    here=(); while IFS= read -r _l; do here+=("$_l"); done < <(detached_in "$PWD")
+    case "${#here[@]}" in
+      0)
+        echo "cct: no detached session started in $PWD." >&2
+        echo "cct: run 'cct --ls' to see all sessions, then 'cct -a <slot>'." >&2
+        exit 1
+        ;;
+      1) attach_to "${here[0]}" ;;
+      *)
+        if [ -t 0 ] && [ -t 2 ]; then
+          rc=0; chosen="$(pick_session "reattach most recent" "${here[@]}")" || rc=$?
+          [ "$rc" -eq 0 ] && attach_to "$chosen"
+          echo "cct: nothing attached." >&2
+          exit 0
+        fi
+        echo "cct: several detached sessions in $PWD; pass one: cct -a <slot>" >&2
+        printf '  %s\n' "${here[@]}" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+esac
+
+# Launching: if this folder already has detached sessions (e.g. from a
+# terminal window that was closed, which only detaches tmux), offer to
+# reattach instead of piling up another one. Interactive only; --new or
+# an explicit CC_VITALS_SLOT skips the check.
+if [ "$force_new" -eq 0 ] && [ -z "${CC_VITALS_SLOT:-}" ] && [ -t 0 ] && [ -t 2 ]; then
+  here=(); while IFS= read -r _l; do here+=("$_l"); done < <(detached_in "$PWD")
+  if [ "${#here[@]}" -gt 0 ]; then
+    rc=0; chosen="$(pick_session "reattach most recent" "${here[@]}")" || rc=$?
+    case "$rc" in
+      0) attach_to "$chosen" ;;
+      2) exit 0 ;;
+    esac
+  fi
+fi
 
 # When --exec isn't supplied, default to launching `claude` locally.
 # Validate `claude` is on PATH in that case so we fail fast with a clear
@@ -126,4 +270,4 @@ echo "cct: slot=$slot" >&2
 exec env \
     CC_VITALS_PLUGIN_ROOT="$PLUGIN_ROOT" \
     ${CC_VITALS_DUMP_DIR:+CC_VITALS_DUMP_DIR="$CC_VITALS_DUMP_DIR"} \
-    tmux -L cc-vitals -f "$TMUX_CONF" new-session -s "$slot" "$env_prelude $inner_cmd"
+    tmux -L "$SOCK" -f "$TMUX_CONF" new-session -s "$slot" -c "$PWD" "$env_prelude $inner_cmd"
