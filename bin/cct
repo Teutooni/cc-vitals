@@ -13,9 +13,15 @@
 #   - `CC_VITALS_PLUGIN_ROOT` and `CC_VITALS_DUMP_DIR` are exported into
 #     tmux's server env so the conf's `#()` substitutions can find
 #     tick.py and the manifests at the right paths.
-#   - `CC_VITALS_SLOT` and `CC_VITALS_DUMP_DIR` are placed in the new
-#     session command's env via `env … <cmd>`, so the producer (CC's
-#     ingest hook) writes to the matching manifest file.
+#   - The pane command (built by scripts/cct_sessions.py) is
+#     `env CC_VITALS_SLOT=… [CC_VITALS_DUMP_DIR=…] $SHELL -c '<cmd>';
+#      cct_sessions.py forget <slot>`, so the producer (CC's ingest hook)
+#     writes to the matching manifest, and `$CC_VITALS_SLOT` inside an
+#     --exec string expands to the slot.
+#   - Every launch is recorded in ~/.claude/plugin-data/cc-vitals/cct/.
+#     A normal exit forgets it; a reboot or crash doesn't, so
+#     `cct --restore` can bring the session back (`claude -r <id>`, same
+#     folder, same slot).
 #
 # Usage:
 #   cct                        # fresh tmux session running `claude`
@@ -23,10 +29,16 @@
 #   cct --resume               # interactive picker
 #   cct --model opus           # any flag claude accepts
 #   cct -a | --attach [slot]   # reattach: no slot → the detached
-#                              # session started in this folder (asks
-#                              # which if there are several)
-#   cct --ls                   # list cc-vitals sessions
+#                              # session started in this folder, else any
+#                              # detached session (asks if several)
+#   cct --ls                   # list running and restorable sessions
 #   cct --new                  # launch without the "reattach?" prompt
+#   cct --restore              # get the workspace back: relaunch sessions
+#                              # a reboot stopped, gather detached ones,
+#                              # attach here and open a tab for each other
+#                              # one (Windows Terminal+WSL, iTerm2;
+#                              # --no-tabs or CC_VITALS_TABS=none to skip)
+#   cct --forget <slot>...     # drop restorable sessions you don't want
 #
 # Closing the terminal window only *detaches* tmux; the CC session keeps
 # running. A plain `cct` in a folder with detached sessions therefore
@@ -40,8 +52,9 @@
 #                              #  CC_VITALS_DUMP_DIR=$CC_VITALS_DUMP_DIR
 #                              #  myctr claude'`. The wrapper does NOT
 #                              # do shell expansion on your `--exec`
-#                              # string — it's passed to the inner shell
-#                              # verbatim.
+#                              # string; it runs under `$SHELL -c` with
+#                              # CC_VITALS_SLOT (and, on --restore,
+#                              # CC_VITALS_RESUME_ID) in the environment.
 #
 # Override the slot explicitly with CC_VITALS_SLOT=<name> cct …
 # Default slot: <cwd-basename>-<8-hex>, collision-safe up to thousands
@@ -76,25 +89,56 @@ fi
 # tmux server socket. Overridable so tests can use a throwaway server.
 SOCK="${CC_VITALS_TMUX_SOCKET:-cc-vitals}"
 tmx() { tmux -L "$SOCK" "$@"; }
+# For commands that may start the server: load the plugin conf and put
+# the paths the conf's #() calls need into the server env.
+tmx_start() {
+  env CC_VITALS_PLUGIN_ROOT="$PLUGIN_ROOT" \
+      ${CC_VITALS_DUMP_DIR:+CC_VITALS_DUMP_DIR="$CC_VITALS_DUMP_DIR"} \
+      tmux -L "$SOCK" -f "$TMUX_CONF" "$@"
+}
+REG=(python3 "$PLUGIN_ROOT/scripts/cct_sessions.py")
 
-# Detached sessions started from $1 (a directory), most recently active
-# first, one session name per line. Empty when the server isn't running.
-detached_in() {
+# Detached sessions as "name<TAB>path" lines, most recently active first.
+# With a directory argument, only sessions started there.
+detached_sessions() {
   tmx list-sessions -F '#{session_attached}	#{session_activity}	#{session_path}	#{session_name}' 2>/dev/null \
-    | awk -F '\t' -v dir="$1" '$1 == 0 && $3 == dir { print $2 "\t" $4 }' \
+    | awk -F '\t' -v dir="${1:-}" '$1 == 0 && (dir == "" || $3 == dir) { print $2 "\t" $4 "\t" $3 }' \
     | sort -rn | cut -f2-
 }
 
+live_slots() { tmx list-sessions -F '#{session_name}' 2>/dev/null || true; }
+
+# Recorded sessions that aren't running: "slot<TAB>cwd<TAB>last_seen<TAB>
+# has_sid<TAB>kind<TAB>summary", most recent first.
+restorable() {
+  local live
+  live="$(live_slots)"
+  "${REG[@]}" list | while IFS= read -r line; do
+    grep -qxF -- "${line%%	*}" <<<"$live" || printf '%s\n' "$line"
+  done
+}
+
+fmt_time() { date -d "@$1" '+%Y-%m-%d %H:%M' 2>/dev/null || date -r "$1" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$1"; }
+
 list_sessions() {
-  if ! tmx list-sessions >/dev/null 2>&1; then
+  local act state name path slot cwd seen _
+  if tmx list-sessions >/dev/null 2>&1; then
+    tmx list-sessions -F '#{session_activity}	#{?session_attached,attached,detached}	#{session_name}	#{session_path}' \
+      | sort -rn \
+      | while IFS=$'\t' read -r act state name path; do
+          printf '%-9s %-16s %s  %s\n' "$state" "$(fmt_time "$act")" "$name" "$path"
+        done
+  else
     echo "cct: no cc-vitals tmux sessions running." >&2
-    return 0
   fi
-  tmx list-sessions -F '#{session_activity}	#{?session_attached,attached,detached}	#{session_name}	#{session_path}' \
-    | sort -rn \
-    | while IFS=$'\t' read -r act state name path; do
-        printf '%-9s %-16s %s  %s\n' "$state" "$(date -d "@$act" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$act")" "$name" "$path"
-      done
+  local stopped
+  stopped="$(restorable)"
+  if [ -n "$stopped" ]; then
+    while IFS=$'\t' read -r slot cwd seen _; do
+      printf '%-9s %-16s %s  %s\n' "stopped" "$(fmt_time "$seen")" "$slot" "$cwd"
+    done <<<"$stopped"
+    echo "cct: 'stopped' sessions can be brought back with cct --restore" >&2
+  fi
 }
 
 attach_to() {
@@ -102,40 +146,211 @@ attach_to() {
   exec tmux -L "$SOCK" attach-session -t "=$1"
 }
 
-# Prompt the user to pick one of the given session names. Prints the
-# chosen name on stdout and returns 0; returns 1 for "new session" and
-# 2 for quit (it runs in $(...), so it can't exit the script itself).
-# $1 is the prompt's default action label.
+# Ask the user to pick one of the sessions given as "name<TAB>path"
+# arguments (after the allow-new flag and a heading). Prints the chosen
+# name on stdout and returns 0; returns 1 for "new session" (only offered
+# when $1 is "new") and 2 for quit. It runs in $(...), so it can't exit
+# the script itself.
 pick_session() {
-  local default_label="$1"; shift
-  local names=("$@") i reply
-  echo "cct: detached session(s) started in $PWD:" >&2
-  for i in "${!names[@]}"; do
-    echo "  $((i + 1))) ${names[$i]}" >&2
+  local allow_new="$1" heading="$2"; shift 2
+  local entries=("$@") i reply name path opts
+  echo "cct: $heading" >&2
+  for i in "${!entries[@]}"; do
+    IFS=$'\t' read -r name path <<<"${entries[$i]}"
+    echo "  $((i + 1))) $name  $path" >&2
   done
+  opts="[1-${#entries[@]}] pick"
+  [ "$allow_new" = new ] && opts+=", [n] new session"
   while :; do
-    printf 'cct: [Enter] %s, [1-%d] pick, [n] new session, [q] quit: ' \
-      "$default_label" "${#names[@]}" >&2
+    printf 'cct: [Enter] reattach most recent, %s, [q] quit: ' "$opts" >&2
     IFS= read -r reply || return 2
     case "$reply" in
-      "")    printf '%s\n' "${names[0]}"; return 0 ;;
-      n|N)   return 1 ;;
-      q|Q)   return 2 ;;
+      "") printf '%s\n' "${entries[0]%%	*}"; return 0 ;;
+      n|N) [ "$allow_new" = new ] && return 1 ;;
+      q|Q) return 2 ;;
       *[!0-9]*) ;;
       *)
-        if [ "$reply" -ge 1 ] && [ "$reply" -le "${#names[@]}" ]; then
-          printf '%s\n' "${names[$((reply - 1))]}"; return 0
+        if [ "$reply" -ge 1 ] && [ "$reply" -le "${#entries[@]}" ]; then
+          printf '%s\n' "${entries[$((reply - 1))]%%	*}"; return 0
         fi ;;
     esac
     echo "cct: invalid choice: $reply" >&2
   done
 }
 
+interactive() { [ -t 0 ] && [ -t 2 ]; }
+
+# POSIX single-quoting (works in bash, zsh, sh).
+sq() { local s=${1//\'/\'\\\'\'}; printf "'%s'" "$s"; }
+
+# Which terminal can we open tabs in? CC_VITALS_TABS=wt|iterm2|none
+# overrides detection.
+tab_backend() {
+  case "${CC_VITALS_TABS:-auto}" in
+    none|wt|iterm2) echo "${CC_VITALS_TABS}"; return ;;
+  esac
+  # Windows Terminal → WSL: WT exports WT_SESSION into WSL via WSLENV.
+  if [ -n "${WT_SESSION:-}" ] && [ -n "${WSL_DISTRO_NAME:-}" ] \
+     && command -v wt.exe >/dev/null 2>&1; then
+    echo wt; return
+  fi
+  # iTerm2 (LC_TERMINAL survives tmux and ssh; TERM_PROGRAM doesn't).
+  if { [ "${TERM_PROGRAM:-}" = iTerm.app ] || [ "${LC_TERMINAL:-}" = iTerm2 ]; } \
+     && command -v osascript >/dev/null 2>&1; then
+    echo iterm2; return
+  fi
+  echo none
+}
+
+# Open a new terminal tab attached to session $1 (started in folder $2).
+open_tab() {
+  local slot="$1" dir="$2"
+  case "$(tab_backend)" in
+    wt)
+      # No spaces or ';' in anything wt.exe has to re-parse: the tab runs
+      # `cct --tab-attach <slot>`, which cds to the session's folder
+      # itself and leaves a shell there after you detach.
+      wt.exe -w 0 new-tab --title "$slot" \
+        wsl.exe -d "$WSL_DISTRO_NAME" -e "$PLUGIN_ROOT/bin/cct" --tab-attach "$slot" \
+        >/dev/null 2>&1
+      ;;
+    iterm2)
+      # Types the command into a new tab's own shell, so you're left in
+      # the session's folder after detaching. First use triggers macOS's
+      # "osascript wants to control iTerm" permission prompt.
+      osascript \
+        -e 'on run argv' \
+        -e 'tell application "iTerm2"' \
+        -e 'if (count of windows) = 0 then create window with default profile' \
+        -e 'tell current window' \
+        -e 'set t to (create tab with default profile)' \
+        -e 'tell current session of t to write text (item 1 of argv)' \
+        -e 'end tell' \
+        -e 'end tell' \
+        -e 'end run' \
+        "cd $(sq "$dir") && $(sq "$PLUGIN_ROOT/bin/cct") -a $(sq "$slot")" \
+        >/dev/null 2>&1
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# Get the workspace back: relaunch sessions that a reboot/crash stopped,
+# and gather sessions left detached by a closed terminal window. This tab
+# attaches to the first; each other one gets its own tab when the
+# terminal supports it (see tab_backend), else you run `cct -a` per tab.
+do_restore() {
+  local -a cands chosen targets
+  local state slot dir when extra i reply cmd rc line
+  cands=()
+  # "state<TAB>slot<TAB>dir<TAB>epoch<TAB>has_sid"
+  while IFS=$'\t' read -r slot dir when extra _; do
+    [ -n "$slot" ] && cands+=("stopped	$slot	$dir	$when	$extra")
+  done < <(restorable)
+  while IFS=$'\t' read -r when slot dir; do
+    [ -n "$slot" ] && cands+=("detached	$slot	$dir	$when	1")
+  done < <(tmx list-sessions -F '#{session_attached}	#{session_activity}	#{session_name}	#{session_path}' 2>/dev/null \
+             | awk -F '\t' '$1 == 0' | cut -f2- | sort -rn)
+  if [ "${#cands[@]}" -eq 0 ]; then
+    echo "cct: nothing to restore (no stopped or detached sessions)." >&2
+    return 1
+  fi
+  chosen=("${cands[@]}")
+  if interactive; then
+    echo "cct: sessions to bring back (stopped = relaunch with claude -r, detached = reattach):" >&2
+    for i in "${!cands[@]}"; do
+      IFS=$'\t' read -r state slot dir when extra <<<"${cands[$i]}"
+      printf '  %d) %-8s %-26s %s  (%s)%s\n' "$((i + 1))" "$state" "$slot" "$dir" "$(fmt_time "$when")" \
+        "$([ "$extra" = 1 ] || echo '  [no conversation yet: will be dropped]')" >&2
+    done
+    while :; do
+      printf 'cct: [Enter] all, numbers (e.g. "1 3") to pick, [f] forget stopped ones, [q] quit: ' >&2
+      IFS= read -r reply || return 1
+      case "$reply" in
+        "") break ;;
+        q|Q) return 1 ;;
+        f|F)
+          for line in "${cands[@]}"; do
+            IFS=$'\t' read -r state slot _ <<<"$line"
+            [ "$state" = stopped ] && "${REG[@]}" forget "$slot" && echo "cct: forgot $slot" >&2
+          done
+          return 1 ;;
+        *[!0-9\ ]*) echo "cct: invalid choice: $reply" >&2; continue ;;
+      esac
+      chosen=()
+      for i in $reply; do
+        if [ "$i" -ge 1 ] && [ "$i" -le "${#cands[@]}" ]; then chosen+=("${cands[$((i - 1))]}"); fi
+      done
+      [ "${#chosen[@]}" -gt 0 ] && break
+      echo "cct: invalid choice: $reply" >&2
+    done
+  fi
+  targets=()   # "slot<TAB>dir"
+  for line in "${chosen[@]}"; do
+    IFS=$'\t' read -r state slot dir when extra <<<"$line"
+    if [ "$state" = detached ]; then
+      targets+=("$slot	$dir")
+      continue
+    fi
+    if [ ! -d "$dir" ]; then
+      echo "cct: $slot: folder $dir is gone; skipping (cct --forget $slot to drop it)" >&2
+      continue
+    fi
+    rc=0; cmd="$("${REG[@]}" launch-cmd "$slot" --resume)" || rc=$?
+    if [ "$rc" -eq 3 ]; then
+      echo "cct: $slot: no conversation was recorded (CC never finished a turn); dropping it" >&2
+      "${REG[@]}" forget "$slot"
+      continue
+    elif [ "$rc" -ne 0 ]; then
+      echo "cct: $slot: can't build launch command (rc=$rc); skipping" >&2
+      continue
+    fi
+    if tmx_start new-session -d -s "$slot" -c "$dir" "$cmd"; then
+      targets+=("$slot	$dir")
+      echo "cct: restored $slot  ($dir)" >&2
+    fi
+  done
+  [ "${#targets[@]}" -gt 0 ] || return 1
+  interactive || return 0
+
+  local -a manual=()
+  if [ "$want_tabs" -eq 1 ] && [ "$(tab_backend)" != none ]; then
+    for line in "${targets[@]:1}"; do
+      IFS=$'\t' read -r slot dir <<<"$line"
+      if open_tab "$slot" "$dir"; then
+        echo "cct: opened a tab for $slot" >&2
+      else
+        manual+=("$slot")
+      fi
+    done
+  else
+    for line in "${targets[@]:1}"; do manual+=("${line%%	*}"); done
+  fi
+  if [ "${#manual[@]}" -gt 0 ]; then
+    echo "cct: in another tab for each, run cct -a (or cct -a <slot>): ${manual[*]}" >&2
+  fi
+  attach_to "${targets[0]%%	*}"
+}
+
+# Internal: what a tab opened by open_tab (Windows Terminal) runs. cd to
+# the session's folder, attach, and after detaching leave a login shell
+# in that folder instead of closing the tab.
+tab_attach() {
+  local slot="$1" dir
+  dir="$(tmx list-sessions -F '#{session_name}	#{session_path}' 2>/dev/null \
+         | awk -F '\t' -v s="$slot" '$1 == s { print $2; exit }')"
+  [ -n "$dir" ] && [ -d "$dir" ] && cd -- "$dir"
+  tmux -L "$SOCK" attach-session -t "=$slot" || true
+  exec "${SHELL:-/bin/bash}" -l
+}
+
 # Pull cct's own flags out of the args; everything else goes to claude.
 exec_cmd=""
-mode="launch"      # launch | attach | ls
+mode="launch"      # launch | attach | ls | restore | forget
 attach_slot=""
 force_new=0
+want_tabs=1
+forget_slots=()
 claude_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -157,9 +372,26 @@ while [ $# -gt 0 ]; do
       mode="ls"
       shift
       ;;
+    --restore)
+      mode="restore"
+      shift
+      ;;
+    --forget)
+      mode="forget"
+      shift
+      while [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; do forget_slots+=("$1"); shift; done
+      ;;
     --new)
       force_new=1
       shift
+      ;;
+    --no-tabs)
+      want_tabs=0
+      shift
+      ;;
+    --tab-attach)
+      [ $# -ge 2 ] || { echo "cct: --tab-attach needs a slot" >&2; exit 2; }
+      tab_attach "$2"
       ;;
     --exec)
       shift
@@ -183,30 +415,52 @@ case "$mode" in
     list_sessions
     exit 0
     ;;
+  restore)
+    do_restore || exit 1
+    exit 0
+    ;;
+  forget)
+    [ "${#forget_slots[@]}" -gt 0 ] || { echo "cct: --forget needs slot names (see cct --ls)" >&2; exit 2; }
+    live="$(live_slots)"
+    for s in "${forget_slots[@]}"; do
+      if grep -qxF -- "$s" <<<"$live"; then
+        echo "cct: $s is running; exit it (or tmux -L $SOCK kill-session -t $s) first" >&2
+      else
+        "${REG[@]}" forget "$s"
+        echo "cct: forgot $s" >&2
+      fi
+    done
+    exit 0
+    ;;
   attach)
     if [ -n "$attach_slot" ]; then
       tmx has-session -t "=$attach_slot" 2>/dev/null || {
-        echo "cct: no session named '$attach_slot'. Run 'cct --ls' to see sessions." >&2
+        echo "cct: no running session named '$attach_slot'. See cct --ls." >&2
         exit 1
       }
       attach_to "$attach_slot"
     fi
-    here=(); while IFS= read -r _l; do here+=("$_l"); done < <(detached_in "$PWD")
+    here=(); while IFS= read -r _l; do here+=("$_l"); done < <(detached_sessions "$PWD")
+    heading="detached session(s) started in $PWD:"
+    if [ "${#here[@]}" -eq 0 ]; then
+      here=(); while IFS= read -r _l; do here+=("$_l"); done < <(detached_sessions)
+      heading="detached session(s):"
+    fi
     case "${#here[@]}" in
       0)
-        echo "cct: no detached session started in $PWD." >&2
-        echo "cct: run 'cct --ls' to see all sessions, then 'cct -a <slot>'." >&2
+        echo "cct: no detached sessions." >&2
+        [ -n "$(restorable)" ] && echo "cct: there are stopped sessions from before; run cct --restore" >&2
         exit 1
         ;;
-      1) attach_to "${here[0]}" ;;
+      1) attach_to "${here[0]%%	*}" ;;
       *)
-        if [ -t 0 ] && [ -t 2 ]; then
-          rc=0; chosen="$(pick_session "reattach most recent" "${here[@]}")" || rc=$?
+        if interactive; then
+          rc=0; chosen="$(pick_session "" "$heading" "${here[@]}")" || rc=$?
           [ "$rc" -eq 0 ] && attach_to "$chosen"
           echo "cct: nothing attached." >&2
           exit 0
         fi
-        echo "cct: several detached sessions in $PWD; pass one: cct -a <slot>" >&2
+        echo "cct: several detached sessions; pass one: cct -a <slot>" >&2
         printf '  %s\n' "${here[@]}" >&2
         exit 1
         ;;
@@ -218,10 +472,10 @@ esac
 # terminal window that was closed, which only detaches tmux), offer to
 # reattach instead of piling up another one. Interactive only; --new or
 # an explicit CC_VITALS_SLOT skips the check.
-if [ "$force_new" -eq 0 ] && [ -z "${CC_VITALS_SLOT:-}" ] && [ -t 0 ] && [ -t 2 ]; then
-  here=(); while IFS= read -r _l; do here+=("$_l"); done < <(detached_in "$PWD")
+if [ "$force_new" -eq 0 ] && [ -z "${CC_VITALS_SLOT:-}" ] && interactive; then
+  here=(); while IFS= read -r _l; do here+=("$_l"); done < <(detached_sessions "$PWD")
   if [ "${#here[@]}" -gt 0 ]; then
-    rc=0; chosen="$(pick_session "reattach most recent" "${here[@]}")" || rc=$?
+    rc=0; chosen="$(pick_session new "detached session(s) started in $PWD:" "${here[@]}")" || rc=$?
     case "$rc" in
       0) attach_to "$chosen" ;;
       2) exit 0 ;;
@@ -243,31 +497,29 @@ slot="${CC_VITALS_SLOT:-}"
 if [ -z "$slot" ]; then
   base="$(basename -- "$PWD")"
   base="${base//[^A-Za-z0-9._-]/_}"
-  rand="$(LC_ALL=C tr -dc 'a-f0-9' </dev/urandom 2>/dev/null | head -c 8 || printf '%08x' "$$" )"
+  # od reads exactly 4 bytes, so there's no SIGPIPE'd producer to trip
+  # pipefail (the old `tr </dev/urandom | head` did, appending the
+  # fallback's output and yielding a 16-char suffix).
+  rand="$(od -An -N4 -tx4 /dev/urandom 2>/dev/null | tr -d ' \n')"
+  [ "${#rand}" -eq 8 ] || rand="$(printf '%08x' "$$")"
   slot="${base}-${rand}"
 fi
 
-# Build the command tmux runs inside the new session. Quote args so they
-# survive the inner shell. CC_VITALS_SLOT and CC_VITALS_DUMP_DIR (if set)
-# are propagated into the session's env explicitly — that way the inner
-# shell, and any `docker exec`/etc. the user runs, can pick them up.
-if [ -n "$exec_cmd" ]; then
-  inner_cmd="$exec_cmd"
-else
-  inner_cmd="claude"
-  for a in "${claude_args[@]+"${claude_args[@]}"}"; do
-    inner_cmd+=" $(printf '%q' "$a")"
-  done
+if tmx has-session -t "=$slot" 2>/dev/null; then
+  echo "cct: a session named '$slot' is already running (cct -a $slot)" >&2
+  exit 1
 fi
 
-env_prelude="env CC_VITALS_SLOT=$(printf '%q' "$slot")"
-if [ -n "${CC_VITALS_DUMP_DIR:-}" ]; then
-  env_prelude+=" CC_VITALS_DUMP_DIR=$(printf '%q' "$CC_VITALS_DUMP_DIR")"
-fi
+"${REG[@]}" record "$slot" "$PWD" "$exec_cmd" "${CC_VITALS_DUMP_DIR:-}" -- \
+  "${claude_args[@]+"${claude_args[@]}"}" || {
+  echo "cct: invalid slot '$slot' (allowed: letters, digits, . _ -)" >&2
+  exit 2
+}
+pane_cmd="$("${REG[@]}" launch-cmd "$slot")"
 
 echo "cct: slot=$slot" >&2
 
 exec env \
     CC_VITALS_PLUGIN_ROOT="$PLUGIN_ROOT" \
     ${CC_VITALS_DUMP_DIR:+CC_VITALS_DUMP_DIR="$CC_VITALS_DUMP_DIR"} \
-    tmux -L "$SOCK" -f "$TMUX_CONF" new-session -s "$slot" -c "$PWD" "$env_prelude $inner_cmd"
+    tmux -L "$SOCK" -f "$TMUX_CONF" new-session -s "$slot" -c "$PWD" "$pane_cmd"

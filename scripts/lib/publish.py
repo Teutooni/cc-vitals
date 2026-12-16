@@ -129,3 +129,37 @@ def discover_latest_slot(line_index=0, ttl_seconds=DISCOVERY_TTL_SECONDS,
     except OSError:
         return None
     return best_slot
+
+
+def session_info_path(slot, env=None):
+    """Path of a slot's `<slot>.session.json`: the CC session id currently
+    running in that slot. `cct --restore` reads it after a reboot to
+    relaunch the slot with `claude -r <id>`. It lives in the published dir
+    (not plugin-data) so the container case works: the producer writes it
+    inside the container, the host-side `cct` reads it through the mount."""
+    return published_dir(env) / f'{slot}.session.json'
+
+
+def publish_session(slot, session_id, env=None):
+    """Record the CC session id for `slot`. Writes only when it changed
+    (ingest runs on every CC event; the id changes on /clear, /resume).
+    Best-effort, like the manifest writes."""
+    if not slot or not isinstance(session_id, str) or not session_id.strip():
+        return False
+    path = session_info_path(slot, env=env)
+    payload = {'session_id': session_id.strip()}
+    try:
+        with open(path) as f:
+            if json.load(f) == payload:
+                return False
+    except (OSError, ValueError):
+        pass
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + '.tmp')
+        with open(tmp, 'w') as f:
+            json.dump(payload, f)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False

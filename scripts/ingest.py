@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.join(_HERE, 'lib'))
 from colors import THEMES  # noqa: E402
 from config import load_config  # noqa: E402
 from ingest import ingest  # noqa: E402
-from publish import publish_manifest  # noqa: E402
+from publish import publish_manifest, publish_session  # noqa: E402
 from render import build_manifest  # noqa: E402
 from session_discovery import resolve_slot  # noqa: E402
 
@@ -75,6 +75,12 @@ def main():
     slot = _slot_for(data)
     if not slot:
         return
+
+    # Only cct-launched slots are restorable, so only record the session
+    # id when the slot came from CC_VITALS_SLOT (not the session-id
+    # fallback, which would just duplicate the id under its own name).
+    if resolve_slot() and isinstance(data, dict):
+        publish_session(slot, data.get('session_id'))
 
     config = load_config()
     _apply_tmux_defaults(config)

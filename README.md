@@ -83,9 +83,12 @@ cct --resume               # interactive picker
 cct --model opus           # any flag claude accepts
 
 cct -a                     # reattach to the detached session started here
+                           # (or pick from all detached ones)
 cct -a <slot>              # reattach to a specific session
-cct --ls                   # list cc-vitals sessions (attached/detached)
+cct --ls                   # list sessions: attached / detached / stopped
 cct --new                  # skip the "reattach?" prompt, always start fresh
+cct --restore              # after a reboot: bring the stopped sessions back
+cct --forget <slot>...     # drop stopped sessions you don't want back
 ```
 
 Closing the terminal window only **detaches** tmux — CC keeps running in
@@ -94,6 +97,33 @@ detached sessions, it lists them and asks: Enter reattaches the most
 recent one, a number picks one, `n` starts a new session, `q` quits. The
 prompt only appears when stdin is a terminal and `CC_VITALS_SLOT` isn't
 set explicitly.
+
+#### Getting your workspace back (reboot, closed window)
+
+`cct` records every session it launches (folder, claude flags, and the
+CC session id as it changes). Exiting `claude` normally forgets the
+record; a reboot or crash doesn't, so those sessions show up as
+**stopped** in `cct --ls`. Closing the terminal window just leaves them
+**detached**. Either way, one command brings them back:
+
+```sh
+cct --restore   # lists stopped + detached sessions; Enter takes all of
+                # them, or pick by number. Stopped ones relaunch as
+                # `claude -r <session-id>` in their original folder and
+                # slot, with your original flags (minus -r/-c/--resume).
+                # This tab attaches to the first; every other one opens
+                # in a new tab of its own.
+```
+
+New tabs are opened automatically in **Windows Terminal → WSL** (via
+`wt.exe`) and **iTerm2** on macOS (via `osascript`; the first time,
+macOS asks to let your terminal control iTerm). Each tab starts in the
+session's folder and leaves you a shell there after you detach. In other
+terminals, or with `--no-tabs` / `CC_VITALS_TABS=none`, `cct` prints the
+slots instead: run `cct -a` in a new tab for each.
+
+Sessions that never finished a first turn have nothing to resume and are
+dropped. Records live in `~/.claude/plugin-data/cc-vitals/cct/`.
 
 `cct` runs tmux on its own dedicated socket (`-L cc-vitals`) loading the
 plugin's static config (`tmux/cc-vitals.tmux.conf`). That keeps the
@@ -133,8 +163,13 @@ docker run --rm -d --name myctr \
   myimage sleep infinity
 
 cct --exec 'docker exec -it -e CC_VITALS_SLOT="$CC_VITALS_SLOT" \
-    -e CC_VITALS_DUMP_DIR=/cc-vitals-published myctr claude'
+    -e CC_VITALS_DUMP_DIR=/cc-vitals-published myctr \
+    claude ${CC_VITALS_RESUME_ID:+-r "$CC_VITALS_RESUME_ID"}'
 ```
+
+The `--exec` string runs under `$SHELL -c` with `CC_VITALS_SLOT` set.
+`cct --restore` reruns it with `CC_VITALS_RESUME_ID` also set, which is
+what the trailing `${CC_VITALS_RESUME_ID:+…}` picks up.
 
 The plugin must be installed on **both** sides (host runs `tick.py`,
 container runs `ingest.py`). They share only the bind-mounted manifest
@@ -250,6 +285,8 @@ OS.
 | `CC_VITALS_DUMP=1`      | (native mode) write raw CC stdin to `~/.claude/plugin-data/cc-vitals/last-stdin.json` |
 | `CC_VITALS_DUMP_DIR`    | (tmux mode) override where ingest publishes manifests; defaults to `~/.claude/plugin-data/cc-vitals/published/`. Set this to a bind-mounted path to bridge a container/host boundary. |
 | `CC_VITALS_SLOT`        | (tmux mode) per-CC routing key. Set automatically by the `cct` wrapper to `<cwd-basename>-<8-hex>`; tmux uses `#{session_name}` to read the matching manifest. Set explicitly when running outside `cct`. |
+| `CC_VITALS_RESUME_ID`   | (tmux mode) set by `cct --restore` for `--exec` sessions: the CC session id to resume. |
+| `CC_VITALS_TABS`        | (tmux mode) how `cct --restore` opens tabs: `wt`, `iterm2` or `none`; auto-detected by default. |
 | `CC_VITALS_TMUX_SOCKET` | (tmux mode) tmux socket name `cct` uses; default `cc-vitals`. |
 
 The native-mode dump may include session-identifying data (transcript

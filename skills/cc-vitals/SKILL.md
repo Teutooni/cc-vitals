@@ -220,6 +220,12 @@ inherited.
    reattaches to the detached session started in the current folder,
    `cct --ls` lists sessions, and plain `cct` offers to reattach when it
    finds detached sessions here (`cct --new` skips that prompt).
+   After a reboot or a closed terminal window, `cct --restore` brings the
+   workspace back: stopped sessions relaunch (`claude -r <id>` in the
+   original folder), detached ones are gathered, and each one beyond the
+   first opens in its own tab in Windows Terminal (WSL) or iTerm2.
+   Elsewhere, `cct -a` in each extra tab. `cct --forget <slot>` drops
+   stopped sessions they don't want back.
 
 ## Container workflow
 
@@ -249,10 +255,12 @@ Setup:
    written under the matching slot name:
    ```sh
    cct --exec 'docker exec -it -e CC_VITALS_SLOT="$CC_VITALS_SLOT" \
-       -e CC_VITALS_DUMP_DIR=/cc-vitals-published myctr claude'
+       -e CC_VITALS_DUMP_DIR=/cc-vitals-published myctr \
+       claude ${CC_VITALS_RESUME_ID:+-r "$CC_VITALS_RESUME_ID"}'
    ```
-   `cct` exports `CC_VITALS_SLOT` and `CC_VITALS_DUMP_DIR` (if set) into
-   the new tmux session's env. The host-side tick reads from the same
+   `cct` runs the `--exec` string under `$SHELL -c` with `CC_VITALS_SLOT`
+   and `CC_VITALS_DUMP_DIR` (if set) in its env; `cct --restore` adds
+   `CC_VITALS_RESUME_ID`. The host-side tick reads from the same
    `CC_VITALS_DUMP_DIR` (set on the host before `cct`, or via the
    shipped default).
 4. Multi-instance: works as-is. Each `cct` invocation gets a unique
