@@ -7,7 +7,8 @@
 # symlink to bin/cct keeps running the old version after a plugin update
 # and breaks once the old folder is cleaned up. This shim looks up the
 # current install in Claude Code's installed_plugins.json on every run
-# and execs that version's bin/cct.
+# and execs that version's bin/cct (or, with --statusline, its status
+# line script).
 config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 root="$(CCT_PLUGINS_JSON="$config_dir/plugins/installed_plugins.json" python3 - <<'PY'
 import json, os
@@ -33,6 +34,17 @@ if [ -z "$root" ]; then
   echo "cct: cc-vitals plugin not found in $config_dir/plugins/installed_plugins.json" >&2
   echo "cct: install it in Claude Code with /plugin, then run cct again." >&2
   exit 127
+fi
+# Status line entrypoint: Claude Code's statusLine command is
+# `<this shim> --statusline <native|tmux>`, so it too follows plugin
+# updates. Handled here rather than in bin/cct to skip a bash startup on
+# every status line render.
+if [ "${1:-}" = "--statusline" ]; then
+  case "${2:-}" in
+    native) exec python3 "$root/scripts/statusline.py" ;;
+    tmux)   exec python3 "$root/scripts/ingest.py" ;;
+    *) echo "cct: usage: cct --statusline <native|tmux>" >&2; exit 2 ;;
+  esac
 fi
 # Run through bash rather than relying on the file's executable bit,
 # which plugin installs don't always preserve.

@@ -40,6 +40,8 @@
 #                              # --no-tabs or CC_VITALS_TABS=none to skip)
 #   cct --install-shim [dir]   # put a `cct` on PATH (default ~/.local/bin)
 #                              # that keeps working across plugin updates
+#   cct --statusline <mode>    # run the status line script for native or
+#                              # tmux mode (what settings.json calls)
 #   cct --forget <slot>...     # drop restorable sessions you don't want
 #
 # Closing the terminal window only *detaches* tmux; the CC session keeps
@@ -382,6 +384,15 @@ while [ $# -gt 0 ]; do
       mode="forget"
       shift
       while [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; do forget_slots+=("$1"); shift; done
+      ;;
+    --statusline)
+      # Same entrypoint the shim offers; here for completeness when
+      # bin/cct is run directly.
+      case "${2:-}" in
+        native) exec python3 "$PLUGIN_ROOT/scripts/statusline.py" ;;
+        tmux)   exec python3 "$PLUGIN_ROOT/scripts/ingest.py" ;;
+        *) echo "cct: usage: cct --statusline <native|tmux>" >&2; exit 2 ;;
+      esac
       ;;
     --install-shim)
       # Copy (not symlink) the shim onto PATH; see bin/cct-shim for why.

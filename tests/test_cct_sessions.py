@@ -223,6 +223,28 @@ class Shim(unittest.TestCase):
             r = self.run_shim(d, '--ls', 'a b')
             self.assertEqual(r.stdout, '1.7.1 --ls a b\n')
 
+    def test_statusline_runs_mode_script_with_stdin(self):
+        import subprocess
+        with TemporaryDirectory() as d:
+            root = self.make_install(d, '1.7.1')
+            Path(root, 'scripts').mkdir()
+            for name in ('statusline', 'ingest'):
+                Path(root, 'scripts', f'{name}.py').write_text(
+                    f'import sys; print("{name}", sys.stdin.read())\n')
+            Path(d, 'plugins').mkdir()
+            Path(d, 'plugins', 'installed_plugins.json').write_text(json.dumps(
+                {'plugins': {'cc-vitals@m': [{'installPath': root}]}}))
+            env = dict(os.environ, CLAUDE_CONFIG_DIR=d)
+            for mode, name in (('native', 'statusline'), ('tmux', 'ingest')):
+                r = subprocess.run(['sh', self.SHIM, '--statusline', mode],
+                                   input='{"x":1}', env=env,
+                                   capture_output=True, text=True, timeout=10)
+                self.assertEqual(r.stdout, f'{name} {{"x":1}}\n')
+            r = subprocess.run(['sh', self.SHIM, '--statusline', 'bogus'],
+                               env=env, capture_output=True, text=True,
+                               timeout=10)
+            self.assertEqual(r.returncode, 2)
+
     def test_missing_install_explains(self):
         with TemporaryDirectory() as d:
             r = self.run_shim(d)

@@ -25,6 +25,13 @@ Requires Python 3.8+ and a Nerd Font in your terminal (or set
 To update later: `/plugin marketplace update cc-vitals-marketplace` then
 `/plugin install cc-vitals` again.
 
+Updates take effect without re-running setup: the `statusLine` command
+in `~/.claude/settings.json` is `~/.local/bin/cct --statusline <mode>`,
+a small shim that looks up the currently installed plugin version on
+each run. (Setups from before 1.7.1 pinned a versioned path such as
+`…/cc-vitals/1.6.1/scripts/ingest.py`; run `/cc-vitals install` once to
+switch over.)
+
 ## Configure
 
 Most adjustments are one slash command:

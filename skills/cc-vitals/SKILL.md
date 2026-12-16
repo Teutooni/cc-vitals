@@ -116,25 +116,34 @@ are preserved verbatim.
 1. `PLUGIN_ROOT=$(echo "$CLAUDE_PLUGIN_ROOT")` — verify non-empty.
 2. Read `~/.claude/statusline.json` (`{}` if missing); the active mode is
    `mode` from the merged config (defaults to `native`).
-3. Pick the entrypoint script based on the mode:
-   - `native`: `SCRIPT="$PLUGIN_ROOT/scripts/statusline.py"`
-   - `tmux`:   `SCRIPT="$PLUGIN_ROOT/scripts/ingest.py"`
-4. Verify the file exists (`Bash: test -f "$SCRIPT"`).
+3. Make sure the `cct` shim is installed, since the status line runs
+   through it: if `command -v cct` doesn't resolve to a copy of
+   `bin/cct-shim` (a regular file containing `cct shim`), run
+   `"$PLUGIN_ROOT/bin/cct" --install-shim`. Resolve its absolute path:
+   `SHIM=$(command -v cct)` (or `$HOME/.local/bin/cct` if `~/.local/bin`
+   isn't on PATH). Never point the status line at a script inside
+   `$PLUGIN_ROOT`: that folder is per-version and goes stale on the next
+   plugin update.
+4. The command is `"<SHIM> --statusline <mode>"` (mode `native` runs
+   `scripts/statusline.py`, `tmux` runs `scripts/ingest.py`). Check it
+   works: `echo '{}' | "$SHIM" --statusline <mode>` exits 0.
 5. `Read ~/.claude/settings.json` if it exists; treat as `{}` otherwise.
-6. If a `statusLine` key already exists and its `.command` does **not**
-   reference any cc-vitals script (substring match on `statusline.py` or
-   `ingest.py` under the plugin root), use `AskUserQuestion` to confirm
-   overwriting before proceeding.
+6. If a `statusLine` key already exists and its `.command` is **not** a
+   cc-vitals one (contains `--statusline`, or the older form: a
+   `statusline.py` / `ingest.py` path under a `cc-vitals` plugin folder),
+   use `AskUserQuestion` to confirm overwriting before proceeding. An
+   older cc-vitals command (pinned to a version folder) is replaced
+   without asking.
 7. Set the `statusLine` key to:
    ```json
    {
      "type": "command",
-     "command": "python3 <ABSOLUTE-SCRIPT-PATH>",
+     "command": "<ABSOLUTE-SHIM-PATH> --statusline <mode>",
      "padding": 0
    }
    ```
    Use a bash heredoc that calls `python3` to mutate the JSON and write the
-   temp file (see "Merging JSON" above). Interpolate the absolute script path.
+   temp file (see "Merging JSON" above). Interpolate the absolute shim path.
    Explicitly **remove** any pre-existing `refreshInterval` from the block —
    prior versions of cc-vitals recommended `refreshInterval: 1`, which
    corrupts the CC TUI; neither mode needs it (native uses event-driven
@@ -149,9 +158,9 @@ are preserved verbatim.
 
 1. Read `~/.claude/settings.json`. If no `statusLine` key, inform the user
    nothing to do and stop.
-2. If `statusLine.command` references this plugin (substring match on
-   `statusline.py` *or* `ingest.py` under the plugin root), use
-   `AskUserQuestion` to confirm removal.
+2. If `statusLine.command` is a cc-vitals one (contains `--statusline`,
+   or a `statusline.py` / `ingest.py` path under a `cc-vitals` plugin
+   folder), use `AskUserQuestion` to confirm removal.
 3. If it references a different statusline, warn and stop — do not remove
    a customized entry without explicit confirmation.
 4. On confirm: remove the `statusLine` key from the settings object,
@@ -176,9 +185,9 @@ Switches rendering mode and rewrites everything that has to follow.
 3. Atomic-write `~/.claude/statusline.json` with `config["mode"] = <name>`.
    No need to set `cache.style` here — `ingest.py` applies the countdown
    default for tmux mode automatically (it's the tmux-mode entrypoint).
-4. If `~/.claude/settings.json` already has a `statusLine` block pointing
-   at a cc-vitals entrypoint, run the install flow to point it at the new
-   mode's entrypoint. Otherwise inform the user that `/cc-vitals install`
+4. If `~/.claude/settings.json` already has a cc-vitals `statusLine`
+   block (see install step 6), run the install flow to switch it to
+   `--statusline <new mode>`. Otherwise inform the user that `/cc-vitals install`
    is still required to activate.
 5. For `tmux`, run the "Tmux setup" flow below.
 6. For `native`, no further action is needed — there's nothing to clean
