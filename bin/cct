@@ -38,6 +38,8 @@
 #                              # attach here and open a tab for each other
 #                              # one (Windows Terminal+WSL, iTerm2;
 #                              # --no-tabs or CC_VITALS_TABS=none to skip)
+#   cct --install-shim [dir]   # put a `cct` on PATH (default ~/.local/bin)
+#                              # that keeps working across plugin updates
 #   cct --forget <slot>...     # drop restorable sessions you don't want
 #
 # Closing the terminal window only *detaches* tmux; the CC session keeps
@@ -380,6 +382,18 @@ while [ $# -gt 0 ]; do
       mode="forget"
       shift
       while [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; do forget_slots+=("$1"); shift; done
+      ;;
+    --install-shim)
+      # Copy (not symlink) the shim onto PATH; see bin/cct-shim for why.
+      dest_dir="${2:-$HOME/.local/bin}"
+      [ $# -ge 2 ] && [ "${2#-}" != "$2" ] && dest_dir="$HOME/.local/bin"
+      mkdir -p -- "$dest_dir"
+      rm -f -- "$dest_dir/cct"
+      cp -- "$PLUGIN_ROOT/bin/cct-shim" "$dest_dir/cct"
+      chmod +x -- "$dest_dir/cct"
+      echo "cct: installed $dest_dir/cct (follows plugin updates)" >&2
+      case ":$PATH:" in *":$dest_dir:"*) ;; *) echo "cct: note: $dest_dir is not on your PATH" >&2 ;; esac
+      exit 0
       ;;
     --new)
       force_new=1

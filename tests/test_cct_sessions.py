@@ -18,10 +18,17 @@ import cct_sessions  # noqa: E402
 import publish  # noqa: E402
 
 
+def pane_script(cmd):
+    """The POSIX script inside the pane command's `sh -c '…'`."""
+    parts = shlex.split(cmd)
+    assert parts[:2] == ['sh', '-c'] and len(parts) == 3, cmd
+    return parts[2]
+
+
 def pane_parts(cmd):
-    """Words of the pane command before the `; python3 … forget` tail."""
-    head, _, tail = cmd.rpartition('; python3 ')
-    assert 'cct_sessions.py forget' in tail, cmd
+    """Words of the launch part of the pane script (before `|| …`)."""
+    head, sep, _ = pane_script(cmd).partition(' || ')
+    assert sep, cmd
     return shlex.split(head)
 
 
@@ -77,9 +84,34 @@ class RegistryTests(unittest.TestCase):
         rec = self.record('a-1', args=['--model', 'opus'])
         cmd = cct_sessions.launch_cmd(rec, plugin_root='/p/scripts')
         self.assertEqual(
-            cmd,
-            "env CC_VITALS_SLOT=a-1 /bin/sh -c 'claude --model opus'; "
-            "python3 /p/scripts/cct_sessions.py forget a-1")
+            pane_parts(cmd),
+            ['env', 'CC_VITALS_SLOT=a-1', '/bin/sh', '-c', 'claude --model opus'])
+        self.assertTrue(pane_script(cmd).endswith(
+            '; python3 /p/scripts/cct_sessions.py forget a-1'))
+
+    def test_pane_script_behaviour(self):
+        """Run the real pane script with a stub claude: success forgets
+        silently, failure pauses for Enter then forgets, Ctrl-C (130)
+        doesn't pause."""
+        import subprocess
+        with TemporaryDirectory() as d:
+            stub = Path(d, 'claude')
+            stub.write_text('#!/bin/sh\necho "claude $*"; exit "$1"\n')
+            stub.chmod(0o755)
+            fake_root = Path(d, 'root')
+            fake_root.mkdir()
+            Path(fake_root, 'cct_sessions.py').write_text(
+                'import sys; print("forgot", sys.argv[2])\n')
+            env = dict(os.environ, PATH=f'{d}:{os.environ["PATH"]}')
+            for code, pauses in (('0', False), ('3', True), ('130', False)):
+                rec = self.record('p-1', args=[code])
+                cmd = cct_sessions.launch_cmd(rec, plugin_root=str(fake_root))
+                out = subprocess.run(['sh', '-c', cmd], input='\n', env=env,
+                                     capture_output=True, text=True,
+                                     timeout=10).stdout
+                self.assertIn(f'claude {code}', out)
+                self.assertIn('forgot p-1', out)
+                self.assertEqual('Press Enter' in out, pauses, out)
 
     def test_launch_cmd_resume_needs_session_id(self):
         rec = self.record('a-1')
@@ -152,3 +184,47 @@ class PublishSession(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Shim(unittest.TestCase):
+    """bin/cct-shim must follow the install path recorded by Claude Code,
+    picking the most recently updated cc-vitals install."""
+
+    SHIM = os.path.join(os.path.dirname(__file__), '..', 'bin', 'cct-shim')
+
+    def make_install(self, base, version):
+        root = Path(base, 'cache', version)
+        (root / 'bin').mkdir(parents=True)
+        cct = root / 'bin' / 'cct'
+        cct.write_text(f'#!/bin/sh\necho "{version} $*"\n')
+        cct.chmod(0o755)
+        return str(root)
+
+    def run_shim(self, config_dir, *args):
+        import subprocess
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=config_dir)
+        return subprocess.run(['sh', self.SHIM, *args], env=env,
+                              capture_output=True, text=True, timeout=10)
+
+    def test_runs_latest_install(self):
+        with TemporaryDirectory() as d:
+            old = self.make_install(d, '1.6.1')
+            new = self.make_install(d, '1.7.1')
+            Path(d, 'plugins').mkdir()
+            Path(d, 'plugins', 'installed_plugins.json').write_text(json.dumps({
+                'version': 2,
+                'plugins': {
+                    'other@m': [{'installPath': old, 'lastUpdated': '2030'}],
+                    'cc-vitals@m': [
+                        {'installPath': old, 'lastUpdated': '2026-05-14T10:00:00Z'},
+                        {'installPath': new, 'lastUpdated': '2026-12-16T10:00:00Z'},
+                        {'installPath': '/gone', 'lastUpdated': '2027'},
+                    ]}}))
+            r = self.run_shim(d, '--ls', 'a b')
+            self.assertEqual(r.stdout, '1.7.1 --ls a b\n')
+
+    def test_missing_install_explains(self):
+        with TemporaryDirectory() as d:
+            r = self.run_shim(d)
+            self.assertEqual(r.returncode, 127)
+            self.assertIn('not found', r.stderr)

@@ -131,12 +131,20 @@ cc-vitals tmux server fully **isolated from your personal `~/.tmux.conf`**
 — no edits required, no risk of conflicting with your existing
 keybindings or status bar.
 
-The wrapper is at `$CLAUDE_PLUGIN_ROOT/bin/cct` — symlink it into PATH or
-paste this into `~/.bashrc`:
+To put `cct` on your PATH, run the wrapper once by its full path, from the
+plugin's install folder (`/cc-vitals` shows it, or look under
+`~/.claude/plugins/cache/cc-vitals-marketplace/cc-vitals/`):
 
 ```sh
-cct() { "$CLAUDE_PLUGIN_ROOT/bin/cct" "$@"; }
+~/.claude/plugins/cache/cc-vitals-marketplace/cc-vitals/<version>/bin/cct --install-shim
 ```
+
+This copies a small shim to `~/.local/bin/cct` (pass another directory as
+an argument if you prefer). The shim looks up the installed plugin in
+`~/.claude/plugins/installed_plugins.json` each time, so it keeps working
+after plugin updates. Don't symlink `bin/cct` directly: the plugin lives
+in a per-version folder, so a symlink keeps running the old version
+after an update and breaks once that folder is cleaned up.
 
 Several `cct` instances can run side by side, each with its own
 randomized 8-hex slot and its own status bar.

@@ -1,0 +1,37 @@
+#!/bin/sh
+# cct shim — copy this file (don't symlink it) to a directory on PATH as
+# `cct`, e.g. via `cct --install-shim`.
+#
+# The plugin lives in a versioned folder
+# (~/.claude/plugins/cache/<marketplace>/cc-vitals/<version>/), so a
+# symlink to bin/cct keeps running the old version after a plugin update
+# and breaks once the old folder is cleaned up. This shim looks up the
+# current install in Claude Code's installed_plugins.json on every run
+# and execs that version's bin/cct.
+config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+root="$(CCT_PLUGINS_JSON="$config_dir/plugins/installed_plugins.json" python3 - <<'PY'
+import json, os
+try:
+    with open(os.environ['CCT_PLUGINS_JSON']) as f:
+        plugins = json.load(f).get('plugins') or {}
+except (OSError, ValueError, AttributeError):
+    plugins = {}
+best = None
+for key, entries in plugins.items():
+    if key.split('@', 1)[0] != 'cc-vitals':
+        continue
+    for e in entries if isinstance(entries, list) else [entries]:
+        path = (e or {}).get('installPath') or ''
+        if os.path.isfile(os.path.join(path, 'bin', 'cct')):
+            stamp = e.get('lastUpdated') or e.get('installedAt') or ''
+            if best is None or stamp > best[0]:
+                best = (stamp, path)
+print(best[1] if best else '')
+PY
+)"
+if [ -z "$root" ]; then
+  echo "cct: cc-vitals plugin not found in $config_dir/plugins/installed_plugins.json" >&2
+  echo "cct: install it in Claude Code with /plugin, then run cct again." >&2
+  exit 127
+fi
+exec "$root/bin/cct" "$@"

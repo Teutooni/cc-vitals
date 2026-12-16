@@ -91,7 +91,8 @@ def last_seen(rec):
 def launch_cmd(rec, resume=False, plugin_root=_HERE):
     """The command string tmux runs in the pane (via its default shell).
 
-    Shape: `env VARS... <shell> -c '<inner>'; python3 cct_sessions.py forget SLOT`.
+    Shape: `sh -c 'env VARS... <shell> -c <inner> || <pause>; python3
+    cct_sessions.py forget SLOT'`.
     The inner command runs in a child shell so that `$CC_VITALS_SLOT` etc.
     in an --exec string expand to the values set by `env` (they didn't
     when the string was the outer command itself). The trailing `forget`
@@ -119,7 +120,15 @@ def launch_cmd(rec, resume=False, plugin_root=_HERE):
     env_part = ' '.join(f'{k}={q(v)}' for k, v in env.items())
     forget = ' '.join(q(x) for x in (
         'python3', os.path.join(plugin_root, 'cct_sessions.py'), 'forget', slot))
-    return f'env {env_part} {q(shell)} -c {q(inner)}; {forget}'
+    # On failure (e.g. claude rejecting an unknown flag), keep the pane
+    # open so the error stays readable instead of tmux printing just
+    # "[exited]". 130 is Ctrl-C: no pause for that.
+    on_fail = ('{ s=$?; [ "$s" -eq 130 ] || { printf \'\\ncct: exited with '
+               'status %s. Press Enter to close.\' "$s"; read -r _; }; }')
+    script = f'env {env_part} {q(shell)} -c {q(inner)} || {on_fail}; {forget}'
+    # Run under sh so the pane command doesn't depend on tmux's default
+    # shell (which may be fish or similar).
+    return f'sh -c {q(script)}'
 
 
 def load_records():

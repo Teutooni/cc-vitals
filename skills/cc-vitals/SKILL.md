@@ -193,15 +193,18 @@ loaded directly by the `cct` wrapper. `cct` runs tmux on its own dedicated
 socket (`-L cc-vitals`), so the user's personal `~/.tmux.conf` is **not**
 inherited.
 
-1. Suggest the user expose `cct` on PATH. Two equivalent forms:
+1. Put `cct` on PATH by running (via Bash, with the real plugin root):
    ```sh
-   # Symlink (one-shot):
-   ln -s "$CLAUDE_PLUGIN_ROOT/bin/cct" ~/.local/bin/cct
-
-   # Or shell function in ~/.bashrc / ~/.zshrc (preserves $CLAUDE_PLUGIN_ROOT
-   # only inside the function — works after `claude` has set it once):
-   cct() { "$CLAUDE_PLUGIN_ROOT/bin/cct" "$@"; }
+   "$CLAUDE_PLUGIN_ROOT/bin/cct" --install-shim
    ```
+   It copies `bin/cct-shim` to `~/.local/bin/cct` (or a directory passed
+   as argument). The shim resolves the current install from
+   `~/.claude/plugins/installed_plugins.json` on every run, so it
+   survives plugin updates. **Never** suggest symlinking `bin/cct` or a
+   shell function using `$CLAUDE_PLUGIN_ROOT`: the install folder is
+   per-version, so those go stale on update (and `$CLAUDE_PLUGIN_ROOT`
+   isn't set in the user's own shell). If an existing `~/.local/bin/cct`
+   is a symlink into the plugin cache, `--install-shim` replaces it.
 2. (Optional, advanced) Ask via `AskUserQuestion` whether to layer the
    user's personal tmux config inside the cc-vitals tmux session. **Make
    it clear this is safe to skip.**
