@@ -34,4 +34,6 @@ if [ -z "$root" ]; then
   echo "cct: install it in Claude Code with /plugin, then run cct again." >&2
   exit 127
 fi
-exec "$root/bin/cct" "$@"
+# Run through bash rather than relying on the file's executable bit,
+# which plugin installs don't always preserve.
+exec bash "$root/bin/cct" "$@"

@@ -197,7 +197,7 @@ class Shim(unittest.TestCase):
         (root / 'bin').mkdir(parents=True)
         cct = root / 'bin' / 'cct'
         cct.write_text(f'#!/bin/sh\necho "{version} $*"\n')
-        cct.chmod(0o755)
+        cct.chmod(0o644)  # installs may drop the exec bit; shim must cope
         return str(root)
 
     def run_shim(self, config_dir, *args):
