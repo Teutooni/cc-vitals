@@ -36,6 +36,8 @@ def _isolated_env(home, **extra):
     env.pop('CC_VITALS_THEME', None)
     env.pop('CC_VITALS_DEBUG', None)
     env.pop('NO_COLOR', None)
+    # Keep the plan segment from running the developer's real `claude`.
+    env['CC_VITALS_CLAUDE_BIN'] = str(Path(home) / 'no-claude')
     env.update(extra)
     return env
 

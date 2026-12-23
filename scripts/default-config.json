@@ -4,10 +4,11 @@
   "icons": "nerd",
   "separator": " │ ",
   "lines": [
-    ["model", "effort", "cwd", "git", "env"],
+    ["model", "effort", "plan", "cwd", "git", "env"],
     ["context", "limits", "tokens", "cache"]
   ],
   "segments": {
+    "plan": {"cache_ttl": 300, "timeout": 2.0},
     "cwd": {"max_length": 40},
     "git": {"ahead_glyph": "↑", "behind_glyph": "↓", "show_worktree": true, "timeout": 3.0, "cache_ttl": 5.0},
     "cost": {"show_session": true, "show_day": true, "show_month": true},
@@ -38,6 +39,12 @@
   },
   "colors": {
     "model": "accent",
+    "plan.anthropic": "#D97757",
+    "plan.aws": "#FF9900",
+    "plan.google": "#4285F4",
+    "plan.azure": "#0078D4",
+    "plan.gateway": "#AF87FF",
+    "plan.third_party": "muted",
     "cwd": "primary",
     "git.branch": "secondary",
     "git.added": "success",

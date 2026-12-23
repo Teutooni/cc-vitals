@@ -15,6 +15,13 @@ from cost import read_cost, get_projection, get_month_projection
 from context import get_context_usage
 from env import detect_environment, get_linux_distro
 from git import get_git_info
+from plan import (
+    DEFAULT_CACHE_TTL_SECONDS as _PLAN_CACHE_TTL,
+    DEFAULT_TIMEOUT_SECONDS as _PLAN_TIMEOUT,
+    get_auth_info,
+    plan_color_key,
+    plan_label,
+)
 from pricing import at_risk_cost
 from render import (
     TTL_GLYPH_DEFAULTS as _TTL_GLYPH_DEFAULTS,
@@ -30,6 +37,7 @@ _ICONS = {
     'nerd': {
         'model':       '',  # nf-fa-bolt
         'effort':      '',  # nf-fa-lightbulb
+        'plan':        '',  # nf-fa-credit_card
         'cwd':         '',  # nf-fa-folder
         'git':         '',  # nf-fa-code_branch
         'cost':        '',  # nf-fa-dollar
@@ -79,6 +87,7 @@ _ICONS = {
     'ascii': {
         'model':      '[M]',
         'effort':     '[*]',
+        'plan':       '[P]',
         'cwd':        '[DIR]',
         'git':        'git:',
         'cost':       '$',
@@ -243,6 +252,25 @@ def render_effort(data, config, theme):
         return paint(label, color, theme)
     # Unknown effort token (e.g. numeric thinking_budget) — fall back to gray.
     return paint(label, '#888888', theme)
+
+
+def render_plan(data, config, theme):
+    """Subscription plan, or the provider when inference goes elsewhere."""
+    seg = config.get('segments', {}).get('plan', {})
+    workspace = data.get('workspace') or {}
+    info = get_auth_info(
+        workspace.get('project_dir') or data.get('cwd'),
+        cache_ttl=float(seg.get('cache_ttl', _PLAN_CACHE_TTL)),
+        timeout=float(seg.get('timeout', _PLAN_TIMEOUT)),
+    )
+    label = plan_label(info)
+    if not label:
+        return ''
+    icon = _icon(config, 'plan')
+    c = _colors(config)
+    # A plain 'plan' color overrides the per-provider ones.
+    color = c.get('plan') or c.get(plan_color_key(info))
+    return paint(f'{icon} {label}' if icon else label, color, theme)
 
 
 def render_cwd(data, config, theme):
@@ -1096,6 +1124,7 @@ def render_cache(data, config, theme):
 RENDERERS = {
     'model':          render_model,
     'effort':         render_effort,
+    'plan':           render_plan,
     'cwd':            render_cwd,
     'git':            render_git,
     'env':            render_env,
