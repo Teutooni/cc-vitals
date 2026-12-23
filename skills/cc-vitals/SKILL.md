@@ -381,7 +381,7 @@ Custom theme palettes must define: `primary`, `secondary`, `accent`, `muted`,
 `warning`, `error`, `success`, `dim`. Color values can be palette tokens
 (`"accent"`) or hex strings (`"#D97757"`).
 
-Available segments: `model`, `effort`, `cwd`, `git`, `env`, `cost`,
+Available segments: `model`, `effort`, `plan`, `cwd`, `git`, `env`, `cost`,
 `cost-day-forecast`, `cost-month-forecast`, `context`, `limits`, `tokens`,
 `tokens-session`, `cache`, `duration`, `runtime`, `cc-version`.
 (`cost-avg` is a legacy alias for `cost-day-forecast`.)

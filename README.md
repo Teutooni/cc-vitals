@@ -209,13 +209,26 @@ Skip this if you're not sure — everything else works without it.
 
 ## Segments
 
-`model`, `effort`, `cwd`, `git`, `env`, `cost`, `cost-day-forecast`,
+`model`, `effort`, `plan`, `cwd`, `git`, `env`, `cost`, `cost-day-forecast`,
 `cost-month-forecast`, `context`, `limits`, `tokens`, `tokens-session`,
 `cache`, `duration`, `runtime`, `cc-version`. (`cost-avg` is a legacy alias
 for `cost-day-forecast`.)
 
 Notable behaviors:
 
+- **`plan`** — subscription type (`Pro`, `Max`, `Team`, …), or where
+  inference goes instead: `Bedrock`, `Vertex`, `Foundry`, `API key`, etc.
+  Adds `via gateway` when `ANTHROPIC_BASE_URL` points somewhere custom.
+  Read from `claude auth status` and cached for `segments.plan.cache_ttl`
+  (300s default), so it can lag briefly after `/login`. Only the auth
+  method, provider and plan are stored, never your email or organization.
+  Colored by who serves inference: Claude orange for Anthropic (plans and
+  API keys), AWS orange, Google blue, Azure blue, purple for a gateway.
+  Override with `plan.anthropic`, `plan.aws`, `plan.google`, `plan.azure`,
+  `plan.gateway` and `plan.third_party` under `colors`, or set `plan` to
+  use one color for all.
+  Hidden when logged out or unavailable. Set `CC_VITALS_CLAUDE_BIN` if
+  `claude` isn't on `PATH`.
 - **`git`** — branch, dirty marker, ahead/behind, upstream, worktree, plus
   in-progress-op badges (merge / rebase with step/total / cherry-pick /
   revert / bisect). Cached per-cwd, fingerprinted by `.git/HEAD` and
